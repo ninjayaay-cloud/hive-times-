@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Hive Timers</title>
+<meta name="claude:search" content="A cooldown tracker for Bee Swarm Simulator rewards on Roblox. Tap Claimed to start a countdown for the Glue Dispenser, gingerbread bears, Coconut Crab, King Beetle or your own timers, with repeat reminders and editable hours. Honey-colored cards that fill as time passes.">
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#eef5ff;--card:#ffffff;--ink:#0b2a5b;--soft:#4a6491;--blue:#1565d8;--ready:#1565d8;--line:#bdd4f7;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px Fredoka,system-ui,sans-serif}
+main{max-width:520px;margin:auto;padding:16px}
+h1{margin:4px 0 14px;font-size:28px}
+.card{position:relative;overflow:hidden;background:var(--card);border:2px solid var(--line);border-radius:18px;padding:14px;margin-bottom:10px;display:flex;gap:10px;align-items:center;justify-content:space-between}
+.card.done{opacity:.45}
+.card.done button{background:var(--line);color:var(--ink);cursor:default}
+.card.ready{border-color:var(--blue);border-width:3px}
+.tabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.name{font-weight:600}
+.time{font-size:22px;font-variant-numeric:tabular-nums}
+.ready .time{color:var(--ready);font-weight:600}
+.sub{font-size:13px;color:var(--soft)}
+button{font:600 15px Fredoka,system-ui,sans-serif;border:0;border-radius:12px;padding:10px 14px;background:var(--blue);color:#fff;cursor:pointer}
+button.quiet{background:transparent;color:var(--ink);border:2px solid var(--line)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--ready)}
+details{margin-top:18px}summary{font-weight:600;cursor:pointer;padding:8px 0}
+label{display:block;font-size:13px;color:var(--soft)}
+input,select{font:inherit;width:100%;padding:8px;border-radius:10px;border:2px solid var(--line);background:var(--card);color:var(--ink)}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0}
+.edit{border-top:2px solid var(--line);padding:10px 0}
+#toast{position:fixed;left:12px;right:12px;bottom:12px;margin-bottom:env(safe-area-inset-bottom,0px);background:var(--ink);color:var(--bg);padding:12px;border-radius:14px;display:none;justify-content:space-between;align-items:center;gap:10px}
+</style>
+</head>
+<body>
+<main>
+<h1>🐝 Hive Timers</h1>
+<nav id="tabs" class="tabs" aria-label="Profiles"></nav>
+<div id="list"><p>Loading your timers…</p></div>
+<p class="sub">The Android app sends notifications even when closed, if you allow them.</p>
+<details><summary>Settings</summary><div id="settings"></div></details>
+</main>
+<div id="toast" role="status"><span></span><button hidden>Undo</button></div>
+<script>
+const H=3600000, KEY='hive-timers';
+const fresh=p=>[['glue','Glue Dispenser',22],['ginger','Gingerbread bears',2],['crab','Coconut Crab',36],['beetle','King Beetle',24]].map(([id,name,hours])=>({id:p+id,name,hours,due:0}));
+const defaults=()=>({updated:0,every:30,sound:true,active:'p1',profiles:[{id:'p1',name:'Main profile',tasks:fresh('p1')},{id:'p2',name:'Second profile',tasks:fresh('p2')}]});
+const cur=()=>S.profiles.find(p=>p.id===S.active)||S.profiles[0];
+function upgrade(v){if(v.profiles)return v;const d=defaults();d.profiles[0].tasks=v.tasks;return{...d,updated:v.updated,every:v.every,sound:v.sound}}
+let S=defaults(), ref=null, chain=Promise.resolve(), audio, toastT;
+const nag={}, $=s=>document.querySelector(s);
+function el(tag,props={},...kids){const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e}
+const LN=window.Capacitor&&window.Capacitor.Plugins&&window.Capacitor.Plugins.LocalNotifications;
+let planned=Promise.resolve();
+function schedule(){
+ if(!LN)return;
+ planned=planned.then(async()=>{
+  let perm=await LN.checkPermissions();
+  if(perm.display!=='granted')perm=await LN.requestPermissions();
+  if(perm.display!=='granted')return;
+  const old=await LN.getPending();
+  if(old.notifications.length)await LN.cancel({notifications:old.notifications.map(n=>({id:n.id}))});
+  const now=Date.now(),list=[];
+  for(const p of S.profiles)for(const t of p.tasks){
+   if(!t.due)continue;
+   for(let k=0;k<4;k++){
+    const at=t.due+k*S.every*60000;
+    if(at>now)list.push({at,title:'Claim: '+t.name,body:p.name});
+   }
+  }
+  list.sort((a,b)=>a.at-b.at);
+  const notifications=list.slice(0,60).map((n,i)=>({id:i+1,title:n.title,body:n.body,schedule:{at:new Date(n.at),allowWhileIdle:true}}));
+  if(notifications.length)await LN.schedule({notifications});
+ }).catch(()=>toast('Could not set phone notifications'));
+}
+function save(){
+ schedule();
+ S.updated=Date.now();const copy=JSON.parse(JSON.stringify(S));
+ try{localStorage.setItem(KEY,JSON.stringify(copy))}catch(e){}
+ if(ref)chain=chain.then(()=>ref.set(copy)).catch(()=>toast('Saved on this device only'));
+}
+function toast(msg,undo){
+ const t=$('#toast'),b=t.querySelector('button');t.querySelector('span').textContent=msg;
+ b.hidden=!undo;b.onclick=()=>{undo();t.style.display='none'};
+ t.style.display='flex';clearTimeout(toastT);toastT=setTimeout(()=>t.style.display='none',8000);
+}
+function beep(){
+ if(!S.sound||!audio)return;
+ [0,.25,.5].forEach(d=>{const o=audio.createOscillator(),g=audio.createGain(),n=audio.currentTime+d;
+  o.frequency.value=880;g.gain.setValueAtTime(.2,n);g.gain.exponentialRampToValueAtTime(.001,n+.2);
+  o.connect(g).connect(audio.destination);o.start(n);o.stop(n+.2)});
+}
+document.addEventListener('click',()=>{try{audio=audio||new AudioContext();audio.resume()}catch(e){}});
+function render(){
+ $('#tabs').replaceChildren(...S.profiles.map(p=>{const b=el('button',{onclick:()=>{S.active=p.id;save();render();settings()}});b.dataset.p=p.id;if(p!==cur())b.className='quiet';return b}));
+ $('#list').replaceChildren(...cur().tasks.map(t=>{
+  const b=el('button',{textContent:'Claim',onclick:()=>{
+   const old=t.due;t.due=Date.now()+t.hours*H;delete nag[t.id];save();tick();
+   toast(t.name+' claimed',()=>{t.due=old;save();tick()});
+  }});
+  const c=el('div',{className:'card'},
+   el('div',{},el('div',{className:'name',textContent:t.name}),el('div',{className:'time'})),b);
+  c.dataset.id=t.id;return c;
+ }));
+ tick();
+}
+function tick(){
+ const now=Date.now(),due=[];let ready=0;
+ for(const p of S.profiles){let mine=0;
+  for(const t of p.tasks){
+   const on=t.due&&t.due<=now,wait=t.due>now;
+   if(on){mine++;ready++;if(!nag[t.id]||now-nag[t.id]>=S.every*60000){nag[t.id]=now;due.push(p.name+': '+t.name)}}
+   if(p!==cur())continue;
+   const c=document.querySelector(`[data-id="${t.id}"]`);if(!c)continue;
+   c.classList.toggle('done',wait);c.classList.toggle('ready',!!on);
+   const btn=c.querySelector('button');btn.disabled=wait;btn.textContent=wait?'Claimed':'Claim';
+   const s=Math.ceil((t.due-now)/1000);
+   c.querySelector('.time').textContent=wait?`${s/3600|0}h ${s/60%60|0}m ${s%60}s left`:on?'Claim now!':'Ready to claim';
+  }
+  const tab=document.querySelector(`[data-p="${p.id}"]`);if(tab)tab.textContent=p.name+(mine?` (${mine})`:'');
+ }
+ document.title=ready?`(${ready}) Claim now!`:'Hive Timers';
+ if(due.length){toast('Claim: '+due.join(', '));beep();try{navigator.vibrate&&navigator.vibrate([200,100,200])}catch(e){}}
+}
+function field(label,input){return el('label',{},label,input)}
+function settings(){
+ const every=el('select',{onchange:()=>{S.every=+every.value;save()}},
+  ...[5,15,30,60,120].map(m=>el('option',{value:m,textContent:m<60?m+' minutes':m/60+' hour'+(m>60?'s':'')})));
+ every.value=S.every;
+ const snd=el('select',{onchange:()=>{S.sound=snd.value==='1';save();beep()}},el('option',{value:'1',textContent:'On'}),el('option',{value:'0',textContent:'Off'}));
+ snd.value=S.sound?'1':'0';
+ const P=cur();
+ const pname=el('input',{value:P.name,maxLength:30,onchange:()=>{P.name=pname.value.trim()||P.name;save();tick()}});
+ const addP=el('button',{textContent:'Add profile',onclick:()=>{const id='p'+Date.now();S.profiles.push({id,name:'New profile',tasks:fresh(id)});S.active=id;save();render();settings()}});
+ let armedP=false;
+ const delP=el('button',{className:'quiet',textContent:'Remove this profile',hidden:S.profiles.length<2,onclick:()=>{
+  if(!armedP){armedP=true;delP.textContent='Tap again to remove';return}
+  S.profiles=S.profiles.filter(x=>x!==P);S.active=S.profiles[0].id;save();render();settings()}});
+ const rows=P.tasks.map(t=>{
+  const name=el('input',{value:t.name,maxLength:40,onchange:()=>{t.name=name.value.trim()||t.name;save();render()}});
+  const hrs=el('input',{type:'number',min:.1,step:'any',value:t.hours,onchange:()=>{if(+hrs.value>0){t.hours=+hrs.value;save();tick()}}});
+  const left=el('input',{type:'number',min:0,step:'any',placeholder:'e.g. 5.5',onchange:()=>{if(left.value!==''&&+left.value>=0){t.due=Date.now()+left.value*H;delete nag[t.id];save();tick();left.value=''}}});
+  let armed=false;
+  const del=el('button',{className:'quiet',textContent:'Remove',onclick:()=>{
+   if(!armed){armed=true;del.textContent='Tap again to remove';return}
+   P.tasks=P.tasks.filter(x=>x!==t);save();render();settings()}});
+  return el('div',{className:'edit'},field('Name',name),el('div',{className:'row'},field('Cooldown (hours)',hrs),field('Hours left right now',left)),del);
+ });
+ const add=el('button',{textContent:'Add timer',onclick:()=>{P.tasks.push({id:'t'+Date.now(),name:'New reward',hours:24,due:0});save();render();settings()}});
+ $('#settings').replaceChildren(el('div',{className:'row'},field('Remind me again every',every),field('Sound',snd)),field('Profile name',pname),el('div',{className:'row'},addP,delP),...rows,add);
+}
+const wait=p=>Promise.race([p,new Promise((_,no)=>setTimeout(()=>no(Error('timeout')),6000))]);
+(async()=>{
+ try{const v=JSON.parse(localStorage.getItem(KEY));if(v&&(v.tasks||v.profiles))S=upgrade(v)}catch(e){}
+ try{
+  if(window.claude)await wait((async()=>{
+   const db=await claude.use('db'),user=await claude.use('user');if(!db||!user)return;
+   const r=db.doc('data/users/'+await user.id()+'/state'),snap=await r.get();
+   const d=snap.exists?JSON.parse(JSON.stringify(snap.data())):null;
+   if(d&&(d.tasks||d.profiles)&&d.updated>S.updated)S=upgrade(d);
+   ref=r;
+  })());
+ }catch(e){}
+ render();settings();schedule();setInterval(tick,1000);
+ document.addEventListener('visibilitychange',tick);
+})();
+</script>
+</body>
+</html>
